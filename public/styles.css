@@ -303,6 +303,35 @@ body {
     gap: 1rem;
 }
 
+.college-link,
+.staff-link {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.75rem 1.5rem;
+    background: rgba(102, 126, 234, 0.1);
+    color: var(--primary-color);
+    text-decoration: none;
+    border-radius: 2rem;
+    font-weight: 500;
+    transition: var(--transition);
+}
+
+.college-link {
+    background: rgba(16, 185, 129, 0.1);
+    color: var(--success-color);
+}
+
+.college-link:hover,
+.staff-link:hover {
+    background: rgba(102, 126, 234, 0.2);
+    transform: translateY(-2px);
+}
+
+.college-link:hover {
+    background: rgba(16, 185, 129, 0.2);
+}
+
 .speech-button {
     background: none;
     border: none;
@@ -584,7 +613,8 @@ body {
 }
 
 .conversation-form input,
-.conversation-form select {
+.conversation-form select,
+.conversation-form textarea {
     width: 100%;
     padding: 12px 16px;
     border: 2px solid #e1e5e9;
@@ -594,8 +624,15 @@ body {
     box-sizing: border-box;
 }
 
+.conversation-form textarea {
+    resize: vertical;
+    min-height: 80px;
+    font-family: inherit;
+}
+
 .conversation-form input:focus,
-.conversation-form select:focus {
+.conversation-form select:focus,
+.conversation-form textarea:focus {
     outline: none;
     border-color: #667eea;
 }
@@ -778,7 +815,8 @@ body {
 }
 
 .conversation-form input,
-.conversation-form select {
+.conversation-form select,
+.conversation-form textarea {
     width: 100%;
     padding: 12px 16px;
     border: 2px solid #e1e5e9;
@@ -787,8 +825,15 @@ body {
     transition: border-color 0.3s ease;
 }
 
+.conversation-form textarea {
+    resize: vertical;
+    min-height: 80px;
+    font-family: inherit;
+}
+
 .conversation-form input:focus,
-.conversation-form select:focus {
+.conversation-form select:focus,
+.conversation-form textarea:focus {
     outline: none;
     border-color: #667eea;
 }

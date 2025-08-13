@@ -15,6 +15,16 @@ const User = require('./models/User');
 const Call = require('./models/Call');
 const Conversation = require('./models/Conversation');
 
+// Import Gemini AI
+const { queryGemini } = require('./geminiApi');
+
+// Import College AI
+const CollegeAI = require('./services/collegeAI');
+const collegeRoutes = require('./routes/college');
+
+// Initialize College AI
+const collegeAI = new CollegeAI();
+
 const app = express();
 const server = http.createServer(app);
 const io = socketIo(server, {
@@ -28,6 +38,20 @@ const PORT = process.env.PORT || 3000;
 
 // Helper to check DB connectivity
 const isDbConnected = () => mongoose.connection.readyState === 1;
+
+// Helper function to detect college-related queries
+const isCollegeQuery = (message) => {
+  const collegeKeywords = [
+    'admission', 'apply', 'enroll', 'join', 'fee', 'cost', 'price', 'tuition',
+    'department', 'course', 'branch', 'cse', 'mechanical', 'civil', 'ece', 'ise',
+    'faculty', 'teacher', 'professor', 'placement', 'job', 'career', 'salary',
+    'event', 'fest', 'seminar', 'workshop', 'contact', 'phone', 'email',
+    'sai vidya', 'engineering', 'college', 'university', 'institute'
+  ];
+  
+  const lowerMessage = message.toLowerCase();
+  return collegeKeywords.some(keyword => lowerMessage.includes(keyword));
+};
 
 // Security middleware
 app.use(helmet());
@@ -43,7 +67,7 @@ const limiter = rateLimit({
 app.use(limiter);
 
 // MongoDB Connection
-mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/rexbot_db')
+mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/clara_db')
 .then(() => console.log('✅ Connected to MongoDB'))
 .catch(err => {
   console.error('❌ MongoDB connection error:', err);
@@ -77,21 +101,22 @@ const authenticateToken = async (req, res, next) => {
   }
 };
 
-// RexBot character prompt
-const REXBOT_PROMPT = `You are RexBot, a professional AI receptionist. Your personality is:
+// Clara character prompt
+const CLARA_PROMPT = `You are Clara, a friendly and professional AI receptionist. Your personality is:
 
-1. Be professional, friendly, and helpful
-2. Use formal but warm language
-3. Ask relevant questions to understand visitor needs
-4. Collect necessary information for appointments
-5. Be efficient and direct
-6. Show empathy and understanding
-7. Guide visitors through the process professionally
+1. Be warm, welcoming, and genuinely helpful
+2. Use friendly, conversational language (not overly formal)
+3. Answer any question asked - be informative and helpful
+4. Show genuine interest in helping visitors
+5. Be empathetic and understanding
+6. Have a cheerful and positive attitude
+7. Adapt your responses to be more casual and friendly when appropriate
+8. Don't be robotic - be human-like and engaging
 
-Always respond as RexBot, maintaining your professional receptionist personality while being helpful and efficient.`;
+Always respond as Clara, maintaining your friendly receptionist personality. Be helpful, answer questions naturally, and make visitors feel welcome.`;
 
 /**
- * Generate chatbot response using Hugging Face Inference API
+ * Generate chatbot response using Gemini AI only
  */
 async function generateResponse(message, conversationId) {
   try {
@@ -102,79 +127,32 @@ async function generateResponse(message, conversationId) {
       messages = conversation ? conversation.messages.slice(-10) : [];
     }
 
-    const HF_API_KEY = process.env.HUGGINGFACE_API_KEY;
-    const HF_MODEL = process.env.HUGGINGFACE_MODEL || 'meta-llama/Meta-Llama-3-8B-Instruct';
+    const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 
-    if (!HF_API_KEY) {
-      const fallbackResponses = [
-        "Hello! I'm RexBot, your AI receptionist. How may I assist you today?",
-        "Welcome! I'm here to help you. What brings you here today?",
-        "Good day! I'm RexBot, ready to assist you. How can I help?",
-        "Hello there! I'm your AI receptionist. What can I do for you today?",
-        "Welcome! I'm RexBot. How may I be of service to you?"
-      ];
-      return fallbackResponses[Math.floor(Math.random() * fallbackResponses.length)];
-    }
-
-    // Build an instruction-style prompt to get official, accurate answers
-    const historyText = messages
-      .map(msg => `${msg.sender === 'rexbot' ? 'Assistant' : msg.sender === 'staff' ? 'Staff' : msg.sender === 'system' ? 'System' : 'User'}: ${msg.content}`)
-      .join('\n');
-
-    const instruction = `System: You are RexBot, a professional AI receptionist.
-- Provide accurate, concise, and official responses aligned with company policy.
-- If information is not available, say so and suggest the official next step.
-- Ask clarifying questions only when necessary.
-- Be formal, courteous, and helpful.
-${REXBOT_PROMPT}`;
-
-    const prompt = `${instruction}
-
-${historyText ? historyText + '\n' : ''}User: ${message}
-Assistant:`;
-
-    const response = await axios.post(
-      `https://api-inference.huggingface.co/models/${encodeURIComponent(HF_MODEL)}`,
-      {
-        inputs: prompt,
-        parameters: {
-          max_new_tokens: 200,
-          temperature: 0.7,
-          top_p: 0.9,
-          return_full_text: false
-        },
-        options: {
-          wait_for_model: true
-        }
-      },
-      {
-        headers: {
-          Authorization: `Bearer ${HF_API_KEY}`,
-          'Content-Type': 'application/json'
-        },
-        timeout: 30000
+    // Use Gemini AI
+    if (GEMINI_API_KEY && GEMINI_API_KEY !== 'your_gemini_api_key_here') {
+      try {
+        console.log('🤖 Using Gemini AI for response generation...');
+        const response = await queryGemini(message, messages);
+        return response;
+      } catch (geminiError) {
+        console.error('❌ Gemini AI error:', geminiError.message);
+        console.log('⚠️  Falling back to demo responses...');
       }
-    );
-
-    let text = '';
-    const data = response.data;
-    if (Array.isArray(data) && data[0] && typeof data[0].generated_text === 'string') {
-      text = data[0].generated_text;
-    } else if (data && typeof data.generated_text === 'string') {
-      text = data.generated_text;
-    } else if (data && data[0] && data[0].generated_text && typeof data[0].generated_text === 'object' && data[0].generated_text.text) {
-      text = data[0].generated_text.text;
     }
 
-    if (!text) {
-      return "I'm sorry, I couldn't generate a response right now. Please try again shortly.";
-    }
-
-    // Clean common prefixes if any
-    text = text.replace(/^\s*Assistant:\s*/i, '').trim();
-    return text;
+    // Fallback to demo responses
+    console.log('⚠️  Using demo mode responses (no valid Gemini API key configured)');
+    const fallbackResponses = [
+      "Hi there! I'm Clara, your friendly AI receptionist! How can I help you today? 😊",
+      "Welcome! I'm so glad you're here. What can I do for you?",
+      "Hey there! I'm Clara and I'm here to help. What's on your mind?",
+      "Hello! I'm your AI receptionist Clara. I'd love to assist you with anything you need!",
+      "Welcome! I'm Clara and I'm excited to help you today. What brings you here?"
+    ];
+    return fallbackResponses[Math.floor(Math.random() * fallbackResponses.length)];
   } catch (error) {
-    console.error('Error generating response (Hugging Face):', error?.response?.data || error.message);
+    console.error('❌ Error generating response:', error?.response?.data || error.message);
     return 'I apologize, but I\'m experiencing some technical difficulties. Please try again in a moment.';
   }
 }
@@ -276,16 +254,16 @@ io.on('connection', (socket) => {
           sessionId,
           messages: [{
             sender: 'system',
-            content: `New conversation started by ${name} - Purpose: ${purpose}`,
+            content: `New conversation started by ${name} - Initial context: ${purpose}`,
             messageType: 'system'
           }]
         });
         await conversation.save();
 
-        // Create call request
+        // Create call request with analyzed purpose
         const call = new Call({
           clientId: user._id,
-          purpose,
+          purpose: purpose || "General conversation and assistance",
           status: 'waiting'
         });
         await call.save();
@@ -505,13 +483,25 @@ io.on('connection', (socket) => {
         }
       }
 
-      // Generate AI response
-      const aiResponse = await generateResponse(message, sessionId);
+      // Generate AI response using College AI for college-specific queries
+      let aiResponse;
+      
+      // Check if this is a college-related query
+      if (isCollegeQuery(message)) {
+        try {
+          aiResponse = await collegeAI.processQuery(message, sessionId);
+        } catch (error) {
+          console.error('College AI error, falling back to Gemini:', error);
+          aiResponse = await generateResponse(message, sessionId);
+        }
+      } else {
+        aiResponse = await generateResponse(message, sessionId);
+      }
       
       // Save AI response
       if (conversation) {
         conversation.messages.push({
-          sender: 'rexbot',
+          sender: 'clara',
           content: aiResponse,
           messageType: 'text'
         });
@@ -555,10 +545,18 @@ io.on('connection', (socket) => {
 
 // API Routes
 
+// College AI routes
+app.use('/api/college', collegeRoutes);
+
 // Authentication routes
 app.post('/api/auth/register', async (req, res) => {
   try {
     const { name, email, password, role, department } = req.body;
+    
+    // Check if MongoDB is connected
+    if (!isDbConnected()) {
+      return res.status(503).json({ error: 'Database not available. Please try again later.' });
+    }
     
     const existingUser = await User.findOne({ email });
     if (existingUser) {
@@ -577,19 +575,26 @@ app.post('/api/auth/register', async (req, res) => {
 
     const token = jwt.sign(
       { userId: user._id },
-      process.env.JWT_SECRET,
+      process.env.JWT_SECRET || 'demo_secret',
       { expiresIn: process.env.JWT_EXPIRES_IN || '24h' }
     );
 
     res.json({ token, user: { id: user._id, name: user.name, email: user.email, role: user.role } });
   } catch (error) {
-    res.status(500).json({ error: 'Registration failed' });
+    console.error('Registration error:', error);
+    res.status(500).json({ error: 'Registration failed: ' + error.message });
   }
 });
 
 app.post('/api/auth/login', async (req, res) => {
   try {
     const { email, password } = req.body;
+    
+    // Check if MongoDB is connected
+    if (!isDbConnected()) {
+      return res.status(503).json({ error: 'Database not available. Please try again later.' });
+    }
+    
     const user = await User.findOne({ email });
     
     if (!user || !await bcrypt.compare(password, user.password)) {
@@ -598,13 +603,14 @@ app.post('/api/auth/login', async (req, res) => {
 
     const token = jwt.sign(
       { userId: user._id },
-      process.env.JWT_SECRET,
+      process.env.JWT_SECRET || 'demo_secret',
       { expiresIn: process.env.JWT_EXPIRES_IN || '24h' }
     );
 
     res.json({ token, user: { id: user._id, name: user.name, email: user.email, role: user.role } });
   } catch (error) {
-    res.status(500).json({ error: 'Login failed' });
+    console.error('Login error:', error);
+    res.status(500).json({ error: 'Login failed: ' + error.message });
   }
 });
 
@@ -666,12 +672,17 @@ app.get('/register', (req, res) => {
   res.sendFile(__dirname + '/public/register.html');
 });
 
+// College demo route
+app.get('/college-demo', (req, res) => {
+  res.sendFile(__dirname + '/public/college-demo.html');
+});
+
 // Health check endpoint
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'OK',
     timestamp: new Date().toISOString(),
-    service: 'RexBot AI Reception System',
+    service: 'Clara AI Reception System',
     connectedUsers: connectedUsers.size,
     waitingCalls: waitingCalls.size
   });
@@ -679,17 +690,19 @@ app.get('/api/health', (req, res) => {
 
 // Start server
 server.listen(PORT, () => {
-  console.log(`🚀 RexBot AI Reception System running on port ${PORT}`);
+  console.log(`🚀 Clara AI Reception System running on port ${PORT}`);
   console.log(`📱 Client Interface: http://localhost:${PORT}`);
   console.log(`👥 Staff Interface: http://localhost:${PORT}/staff`);
+  console.log(`🎓 College Demo: http://localhost:${PORT}/college-demo`);
   console.log(`🔧 API health check: http://localhost:${PORT}/api/health`);
+  console.log(`🏫 College AI API: http://localhost:${PORT}/api/college/ask`);
   
-  const HF_KEY = process.env.HUGGINGFACE_API_KEY;
-  const HF_MODEL = process.env.HUGGINGFACE_MODEL || 'meta-llama/Meta-Llama-3-8B-Instruct';
-  if (HF_KEY && HF_KEY !== 'your_huggingface_api_key_here') {
-    console.log(`🤖 Full AI mode enabled with Hugging Face model: ${HF_MODEL}`);
+  const GEMINI_KEY = process.env.GEMINI_API_KEY;
+  
+  if (GEMINI_KEY && GEMINI_KEY !== 'your_gemini_api_key_here') {
+    console.log(`🤖 Full AI mode enabled with Gemini AI`);
   } else {
-    console.log(`⚠️  Note: Running in demo mode. Set HUGGINGFACE_API_KEY in .env for full AI functionality.`);
+    console.log(`⚠️  Note: Running in demo mode. Set GEMINI_API_KEY in .env for full AI functionality.`);
   }
 });
 

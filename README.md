@@ -1,6 +1,6 @@
-# RexBot AI Character
+# Clara AI Character
 
-A modern web-based AI character named RexBot with speech input and character-based responses.
+A modern web-based AI character named Clara with speech input and character-based responses.
 
 ## Features
 
@@ -59,7 +59,7 @@ To enable full AI functionality with Google Gemini:
 1. Get a Google Gemini API key from [Google AI Studio](https://makersuite.google.com/app/apikey)
 2. Edit the `.env` file and replace `your_gemini_api_key_here` with your actual API key:
    ```
-   GEMINI_API_KEY=your_actual_api_key_here
+   GEMINI_API_KEY=your_actual_gemini_api_key_here
    ```
 
 ## Usage

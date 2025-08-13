@@ -1,8 +1,8 @@
 /**
- * RexBot AI Reception System - Client Script
+ * Clara AI Reception System - Client Script
  */
 
-class RexBot {
+class Clara {
     constructor() {
         this.socket = io(window.location.origin, {
             transports: ['websocket', 'polling'],
@@ -57,62 +57,87 @@ class RexBot {
             const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
             this.speechRecognition = new SpeechRecognition();
             
-            this.speechRecognition.continuous = true;
-            this.speechRecognition.interimResults = true;
+            // Improved configuration for better reliability
+            this.speechRecognition.continuous = false; // Changed to false for better control
+            this.speechRecognition.interimResults = false; // Changed to false to avoid partial results
             this.speechRecognition.lang = 'en-US';
+            this.speechRecognition.maxAlternatives = 1;
             
             this.speechRecognition.onstart = () => {
                 this.isListening = true;
                 this.speechInputButton.classList.add('recording');
                 this.micIcon.className = 'fas fa-stop';
-                this.speechStatusDisplay.textContent = 'Listening...';
+                this.speechStatusDisplay.textContent = 'Listening... Speak now!';
                 this.speechStatusDisplay.classList.add('listening');
                 this.updateStatus('Listening...', 'listening');
             };
             
             this.speechRecognition.onresult = (event) => {
-                const transcript = event.results[0][0].transcript;
-                this.speechStatusDisplay.textContent = `Heard: "${transcript}"`;
-                this.sendMessage(transcript);
+                if (event.results.length > 0) {
+                    const transcript = event.results[0][0].transcript.trim();
+                    if (transcript) {
+                        this.speechStatusDisplay.textContent = `Heard: "${transcript}"`;
+                        this.sendMessage(transcript);
+                    }
+                }
             };
             
             this.speechRecognition.onerror = (event) => {
                 console.error('Speech recognition error:', event.error);
-                if (event.error === 'no-speech') {
-                    this.speechStatusDisplay.textContent = "Didn't catch that. Please try again.";
-                    this.speechStatusDisplay.classList.remove('listening');
-                    if (this.noSpeechRetries < 1 && this.isConversationStarted) {
-                        this.noSpeechRetries += 1;
-                        setTimeout(() => {
-                            try { this.speechRecognition.start(); } catch (e) {}
-                        }, 400);
-                        return;
-                    }
-                    this.resetSpeechInput();
-                    return;
+                
+                switch (event.error) {
+                    case 'no-speech':
+                        this.speechStatusDisplay.textContent = "Didn't catch that. Please try again.";
+                        this.speechStatusDisplay.classList.remove('listening');
+                        if (this.noSpeechRetries < 2 && this.isConversationStarted) {
+                            this.noSpeechRetries += 1;
+                            setTimeout(() => {
+                                try { 
+                                    this.speechRecognition.start(); 
+                                } catch (e) {
+                                    console.error('Failed to restart speech recognition:', e);
+                                    this.resetSpeechInput();
+                                }
+                            }, 1000);
+                            return;
+                        }
+                        break;
+                        
+                    case 'audio-capture':
+                        this.showError('No microphone input detected. Please check your microphone and ensure it\'s not being used by another application.');
+                        break;
+                        
+                    case 'not-allowed':
+                    case 'service-not-allowed':
+                        this.showError('Microphone permission denied. Please allow microphone access in your browser settings and refresh the page.');
+                        break;
+                        
+                    case 'network':
+                        this.showError('Network error occurred. Please check your internet connection.');
+                        break;
+                        
+                    case 'aborted':
+                        // User manually stopped, no need to show error
+                        break;
+                        
+                    default:
+                        this.showError(`Speech recognition error: ${event.error}. Please try again.`);
                 }
-                if (event.error === 'audio-capture') {
-                    this.showError('No microphone input detected. Please check your mic device and permissions.');
-                    this.resetSpeechInput();
-                    return;
-                }
-                if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-                    this.showError('Microphone permission denied. Please allow microphone access in your browser settings.');
-                    this.resetSpeechInput();
-                    return;
-                }
-                // Generic fallback
-                this.showError(`Speech recognition error: ${event.error}`);
+                
                 this.resetSpeechInput();
             };
             
             this.speechRecognition.onend = () => {
-                this.resetSpeechInput();
+                // Only reset if we're not trying to restart
+                if (this.noSpeechRetries === 0) {
+                    this.resetSpeechInput();
+                }
             };
         } else {
             console.warn('Speech recognition not supported');
             this.speechInputButton.style.display = 'none';
-            this.showError('Speech recognition is not supported in your browser. Please use a modern browser like Chrome or Edge.');
+            this.speechStatusDisplay.textContent = 'Speech recognition not supported in this browser';
+            this.showError('Speech recognition is not supported in your browser. Please use Chrome, Edge, or Safari for the best experience.');
         }
     }
 
@@ -123,6 +148,18 @@ class RexBot {
             const voices = this.speechSynthesis.getVoices() || [];
             if (voices.length > 0) {
                 this.availableVoices = voices;
+                
+                // Set default English voice
+                const defaultVoice = voices.find(v => /en(-|_)US/i.test(v.lang) && /Google|Natural|Premium|Enhanced/i.test(v.name))
+                    || voices.find(v => /en(-|_)GB/i.test(v.lang) && /Google|Natural|Premium|Enhanced/i.test(v.name))
+                    || voices.find(v => /en(-|_)US/i.test(v.lang))
+                    || voices.find(v => /en(-|_)GB/i.test(v.lang))
+                    || voices.find(v => /en/i.test(v.lang));
+                
+                if (defaultVoice) {
+                    console.log('Default English voice set:', defaultVoice.name, defaultVoice.lang);
+                }
+                
                 // Flush any pending speech once voices are available
                 if (this.pendingSpeakQueue.length > 0) {
                     const queue = [...this.pendingSpeakQueue];
@@ -200,7 +237,12 @@ class RexBot {
             this.userData = data;
             
             // Add welcome message
-			const welcome = `Welcome! I'm RexBot, your AI receptionist. I understand you're here for: ${data.purpose}. How can I assist you today?`;
+            let welcome;
+            if (data.purpose && data.purpose.trim() !== "Just wanted to chat and get some help") {
+                welcome = `Hi ${data.name}! I'm Clara, your friendly AI receptionist! 😊 I see you mentioned: "${data.purpose}". I'd love to help you with that and anything else you need! What would you like to know?`;
+            } else {
+                welcome = `Hi ${data.name}! I'm Clara, your friendly AI receptionist! 😊 I'm so excited to help you today! What can I assist you with? Feel free to ask me anything - I'm here to help!`;
+            }
 			this.addMessage(welcome, 'bot');
 			if (this.isSpeechEnabled) {
 				this.speak(welcome);
@@ -286,55 +328,47 @@ class RexBot {
 		const formHTML = `
             <div class="conversation-form-overlay">
                 <div class="conversation-form">
-                    <h2>Start Your Conversation</h2>
-                    <p>Please provide your information to begin chatting with RexBot</p>
+                                         <h2>Let's Get Started! 😊</h2>
+                     <p>Hi there! I'm Clara and I'm excited to chat with you! Just tell me your name and email, and optionally share what brings you here. I'll analyze everything from your voice or text to help you better!</p>
                     
-                    <form id="conversationForm">
-                        <div class="form-group">
-                            <label for="userName">Your Name</label>
-							<div style="display:flex; gap:8px; align-items:center;">
-								<input type="text" id="userName" name="name" required>
-								<button type="button" class="btn btn-secondary field-mic" data-field="userName" title="Speak your name">
-									<i class="fas fa-microphone"></i>
-								</button>
-							</div>
-                        </div>
-                        
-                        <div class="form-group">
-                            <label for="userEmail">Email Address</label>
-							<div style="display:flex; gap:8px; align-items:center;">
-								<input type="email" id="userEmail" name="email" required>
-								<button type="button" class="btn btn-secondary field-mic" data-field="userEmail" title="Speak your email">
-									<i class="fas fa-microphone"></i>
-								</button>
-							</div>
-                        </div>
-                        
-                        <div class="form-group">
-                            <label for="purpose">Purpose of Visit</label>
-							<div style="display:flex; gap:8px; align-items:center;">
-								<select id="purpose" name="purpose" required>
-                                <option value="">Select a purpose</option>
-                                <option value="General Inquiry">General Inquiry</option>
-                                <option value="Appointment Booking">Appointment Booking</option>
-                                <option value="Support Request">Support Request</option>
-                                <option value="Sales Inquiry">Sales Inquiry</option>
-                                <option value="Feedback">Feedback</option>
-                                <option value="Other">Other</option>
-								</select>
-								<button type="button" class="btn btn-secondary field-mic" data-field="purpose" title="Speak your purpose">
-									<i class="fas fa-microphone"></i>
-								</button>
-							</div>
-                        </div>
-                        
-                        <div class="form-actions">
-                            <button type="submit" class="btn btn-primary">
-                                <i class="fas fa-play"></i>
-                                Start Conversation
-                            </button>
-                        </div>
-                    </form>
+                                         <form id="conversationForm">
+                         <div class="form-group">
+                             <label for="userName">Your Name</label>
+ 							<div style="display:flex; gap:8px; align-items:center;">
+ 								<input type="text" id="userName" name="name" required>
+ 								<button type="button" class="btn btn-secondary field-mic" data-field="userName" title="Speak your name">
+ 									<i class="fas fa-microphone"></i>
+ 								</button>
+ 							</div>
+                         </div>
+                         
+                         <div class="form-group">
+                             <label for="userEmail">Email Address</label>
+ 							<div style="display:flex; gap:8px; align-items:center;">
+ 								<input type="email" id="userEmail" name="email" required>
+ 								<button type="button" class="btn btn-secondary field-mic" data-field="userEmail" title="Speak your email">
+ 									<i class="fas fa-microphone"></i>
+ 								</button>
+ 							</div>
+                         </div>
+                         
+                         <div class="form-group">
+                             <label for="purpose">Tell me about your visit (optional)</label>
+ 							<div style="display:flex; gap:8px; align-items:center;">
+ 								<textarea id="purpose" name="purpose" placeholder="You can tell me anything - I'll analyze it from your voice or text! Or just say 'hello' to start chatting." rows="3"></textarea>
+ 								<button type="button" class="btn btn-secondary field-mic" data-field="purpose" title="Speak about your visit">
+ 									<i class="fas fa-microphone"></i>
+ 								</button>
+ 							</div>
+                         </div>
+                         
+                         <div class="form-actions">
+                             <button type="submit" class="btn btn-primary">
+                                 <i class="fas fa-play"></i>
+                                 Start Conversation
+                             </button>
+                         </div>
+                     </form>
                 </div>
             </div>
         `;
@@ -416,9 +450,14 @@ class RexBot {
         };
         
         // Validate form data
-        if (!data.name || !data.email || !data.purpose) {
-            this.showError('Please fill in all fields');
+        if (!data.name || !data.email) {
+            this.showError('Please provide your name and email');
             return;
+        }
+        
+        // If no purpose provided, set a default friendly message
+        if (!data.purpose || data.purpose.trim() === '') {
+            data.purpose = "Just wanted to chat and get some help";
         }
         
         // Remove the form
@@ -452,19 +491,54 @@ class RexBot {
     }
 
     startSpeechRecognition() {
-        if (this.speechRecognition && this.isConversationStarted) {
-            this.noSpeechRetries = 0;
+        if (!this.speechRecognition) {
+            this.showError('Speech recognition is not available in your browser.');
+            return;
+        }
+        
+        if (!this.isConversationStarted) {
+            this.showError('Please start a conversation first.');
+            return;
+        }
+        
+        if (this.isListening) {
+            try {
+                this.speechRecognition.stop();
+            } catch (e) {
+                console.error('Failed to stop speech recognition:', e);
+            }
+            return;
+        }
+        
+        // Reset retry counter
+        this.noSpeechRetries = 0;
+        
+        try {
             this.speechRecognition.start();
+        } catch (error) {
+            console.error('Failed to start speech recognition:', error);
+            this.showError('Failed to start speech recognition. Please try again.');
+            this.resetSpeechInput();
         }
     }
 
     resetSpeechInput() {
         this.isListening = false;
+        this.noSpeechRetries = 0; // Reset retry counter
+        
+        // Reset UI elements
         this.speechInputButton.classList.remove('recording');
         this.micIcon.className = 'fas fa-microphone';
-        this.speechStatusDisplay.textContent = this.isConversationStarted ? 'Click the microphone to speak' : 'Click to start conversation';
         this.speechStatusDisplay.classList.remove('listening');
-        this.updateStatus('Ready', 'ready');
+        
+        // Update status text based on conversation state
+        if (this.isConversationStarted) {
+            this.speechStatusDisplay.textContent = 'Click the microphone to speak';
+            this.updateStatus('Ready to chat', 'ready');
+        } else {
+            this.speechStatusDisplay.textContent = 'Click to start conversation';
+            this.updateStatus('Ready', 'ready');
+        }
     }
 
     sendMessage(message) {
@@ -572,42 +646,75 @@ class RexBot {
         
         if (this.isSpeechEnabled) {
             this.speechIcon.className = 'fas fa-volume-up';
-            this.speechStatus.textContent = 'RexBot voice enabled';
+            this.speechStatus.textContent = 'Clara voice enabled';
             this.speechToggle.classList.remove('disabled');
         } else {
             this.speechIcon.className = 'fas fa-volume-mute';
-            this.speechStatus.textContent = 'RexBot voice disabled';
+            this.speechStatus.textContent = 'Clara voice disabled';
             this.speechToggle.classList.add('disabled');
         }
     }
 
 	speak(text) {
 		if (!this.speechSynthesis || !this.isSpeechEnabled || !text) return;
-		// Some browsers require a user gesture before audio; assume conversation start provided it
+		
 		// Stop current speech for promptness
-		try { this.speechSynthesis.cancel(); } catch (e) {}
+		try { 
+			this.speechSynthesis.cancel(); 
+		} catch (e) {
+			console.warn('Failed to cancel speech synthesis:', e);
+		}
 
 		// Ensure we have voices; if not, queue until voiceschanged fires
 		const voices = this.availableVoices && this.availableVoices.length > 0
 			? this.availableVoices
 			: (this.speechSynthesis.getVoices() || []);
+			
 		if (!voices || voices.length === 0) {
 			this.pendingSpeakQueue.push(text);
 			return;
 		}
 
 		const utterance = new SpeechSynthesisUtterance(text);
-		utterance.rate = 0.95;
-		utterance.pitch = 1.05;
-		utterance.volume = 0.9;
+		
+		// Improved voice settings for better quality
+		utterance.rate = 0.9; // Slightly slower for clarity
+		utterance.pitch = 1.0; // Natural pitch
+		utterance.volume = 0.85; // Slightly lower volume
+		utterance.lang = 'en-US';
 
-		// Prefer high-quality English voices
-		const preferred = voices.find(v => /Google|Natural|Premium/i.test(v.name))
+		// Enhanced voice selection logic - Prioritize English voices
+		const preferred = voices.find(v => /en(-|_)US/i.test(v.lang) && /Google|Natural|Premium|Enhanced/i.test(v.name))
+			|| voices.find(v => /en(-|_)GB/i.test(v.lang) && /Google|Natural|Premium|Enhanced/i.test(v.name))
+			|| voices.find(v => /en(-|_)US/i.test(v.lang) && v.localService)
+			|| voices.find(v => /en(-|_)GB/i.test(v.lang) && v.localService)
 			|| voices.find(v => /en(-|_)US/i.test(v.lang))
+			|| voices.find(v => /en(-|_)GB/i.test(v.lang))
+			|| voices.find(v => /en/i.test(v.lang))
 			|| voices[0];
-		if (preferred) utterance.voice = preferred;
+			
+		if (preferred) {
+			utterance.voice = preferred;
+		}
 
-		this.speechSynthesis.speak(utterance);
+		// Add error handling for speech synthesis
+		utterance.onerror = (event) => {
+			console.error('Speech synthesis error:', event.error);
+		};
+
+		utterance.onend = () => {
+			// Process next item in queue if any
+			if (this.pendingSpeakQueue.length > 0) {
+				const nextText = this.pendingSpeakQueue.shift();
+				setTimeout(() => this.speak(nextText), 100);
+			}
+		};
+
+		try {
+			this.speechSynthesis.speak(utterance);
+		} catch (error) {
+			console.error('Failed to start speech synthesis:', error);
+		}
 	}
 
     updateStatus(text, status) {
@@ -647,7 +754,7 @@ class RexBot {
     }
 }
 
-// Initialize RexBot when DOM is loaded
+// Initialize Clara when DOM is loaded
 document.addEventListener('DOMContentLoaded', () => {
-    new RexBot();
+    new Clara();
 });
