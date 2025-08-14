@@ -22,8 +22,15 @@ const { queryGemini } = require('./geminiApi');
 const CollegeAI = require('./services/collegeAI');
 const collegeRoutes = require('./routes/college');
 
+// Import n8n Integration
+const n8nRoutes = require('./routes/n8n');
+const N8nService = require('./services/n8nService');
+
 // Initialize College AI
 const collegeAI = new CollegeAI();
+
+// Initialize n8n Service
+const n8nService = new N8nService();
 
 const app = express();
 const server = http.createServer(app);
@@ -215,6 +222,20 @@ io.on('connection', (socket) => {
         user: { id: user._id, name: user.name, department: user.department },
         token
       });
+
+      // Send user login activity to n8n webhook
+      try {
+        await n8nService.processUserActivity({
+          userId: user._id,
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          action: 'login'
+        });
+      } catch (n8nError) {
+        console.error('❌ n8n user activity processing error:', n8nError.message);
+        // Don't fail the main flow if n8n is down
+      }
       
       // Notify about waiting calls
       if (isDbConnected()) {
@@ -268,6 +289,14 @@ io.on('connection', (socket) => {
         });
         await call.save();
 
+        // Send call data to n8n webhook
+        try {
+          await n8nService.processCall(call);
+        } catch (n8nError) {
+          console.error('❌ n8n call processing error:', n8nError.message);
+          // Don't fail the main flow if n8n is down
+        }
+
         waitingCalls.set(socket.id, call);
         connectedUsers.set(socket.id, user);
 
@@ -319,6 +348,15 @@ io.on('connection', (socket) => {
           status: 'waiting',
           createdAt: new Date()
         };
+        
+        // Send demo call data to n8n webhook
+        try {
+          await n8nService.processCall(demoCall);
+        } catch (n8nError) {
+          console.error('❌ n8n demo call processing error:', n8nError.message);
+          // Don't fail the main flow if n8n is down
+        }
+        
         demoCalls.set(sessionId, demoCall);
         
         connectedUsers.set(socket.id, demoUser);
@@ -366,6 +404,14 @@ io.on('connection', (socket) => {
         call.startTime = new Date();
         await call.save();
 
+        // Send call acceptance data to n8n webhook
+        try {
+          await n8nService.processCall(call);
+        } catch (n8nError) {
+          console.error('❌ n8n call acceptance processing error:', n8nError.message);
+          // Don't fail the main flow if n8n is down
+        }
+
         // Find client socket
         clientSocketId = Array.from(waitingCalls.entries())
           .find(([id, c]) => c._id.toString() === callId)?.[0];
@@ -379,6 +425,15 @@ io.on('connection', (socket) => {
         call.staffId = staffUser._id;
         call.status = 'in-progress';
         call.startTime = new Date();
+        
+        // Send demo call acceptance data to n8n webhook
+        try {
+          await n8nService.processCall(call);
+        } catch (n8nError) {
+          console.error('❌ n8n demo call acceptance processing error:', n8nError.message);
+          // Don't fail the main flow if n8n is down
+        }
+        
         waitingCalls.set(clientSocketId, call);
         selectedCall = call;
       }
@@ -436,6 +491,14 @@ io.on('connection', (socket) => {
         call.notes = notes;
         call.duration = Math.floor((call.endTime - call.startTime) / 1000);
         await call.save();
+
+        // Send call completion data to n8n webhook
+        try {
+          await n8nService.processCall(call);
+        } catch (n8nError) {
+          console.error('❌ n8n call completion processing error:', n8nError.message);
+          // Don't fail the main flow if n8n is down
+        }
 
         // Notify client
         const clientSocketId = Array.from(connectedUsers.entries())
@@ -508,6 +571,20 @@ io.on('connection', (socket) => {
         await conversation.save();
       }
 
+      // Send conversation data to n8n webhook
+      try {
+        if (conversation) {
+          await n8nService.processConversation({
+            sessionId: conversation.sessionId,
+            userId: conversation.userId,
+            messages: conversation.messages
+          });
+        }
+      } catch (n8nError) {
+        console.error('❌ n8n conversation processing error:', n8nError.message);
+        // Don't fail the main flow if n8n is down
+      }
+
       socket.emit('ai-response', { response: aiResponse });
     } catch (error) {
       socket.emit('error', { message: 'Failed to process message' });
@@ -547,6 +624,9 @@ io.on('connection', (socket) => {
 
 // College AI routes
 app.use('/api/college', collegeRoutes);
+
+// n8n Integration routes
+app.use('/api/n8n', n8nRoutes);
 
 // Authentication routes
 app.post('/api/auth/register', async (req, res) => {
@@ -677,15 +757,31 @@ app.get('/college-demo', (req, res) => {
   res.sendFile(__dirname + '/public/college-demo.html');
 });
 
+// n8n test route
+app.get('/n8n-test', (req, res) => {
+  res.sendFile(__dirname + '/public/n8n-test.html');
+});
+
 // Health check endpoint
-app.get('/api/health', (req, res) => {
-  res.json({
+app.get('/api/health', async (req, res) => {
+  const healthData = {
     status: 'OK',
     timestamp: new Date().toISOString(),
     service: 'Clara AI Reception System',
     connectedUsers: connectedUsers.size,
-    waitingCalls: waitingCalls.size
-  });
+    waitingCalls: waitingCalls.size,
+    databaseStatus: isDbConnected() ? 'connected' : 'disconnected'
+  };
+
+  // Send health data to n8n webhook
+  try {
+    await n8nService.sendHealthData(healthData);
+  } catch (n8nError) {
+    console.error('❌ n8n health data processing error:', n8nError.message);
+    // Don't fail the main flow if n8n is down
+  }
+
+  res.json(healthData);
 });
 
 // Start server
@@ -694,8 +790,11 @@ server.listen(PORT, () => {
   console.log(`📱 Client Interface: http://localhost:${PORT}`);
   console.log(`👥 Staff Interface: http://localhost:${PORT}/staff`);
   console.log(`🎓 College Demo: http://localhost:${PORT}/college-demo`);
+  console.log(`🔗 n8n Test Page: http://localhost:${PORT}/n8n-test`);
   console.log(`🔧 API health check: http://localhost:${PORT}/api/health`);
   console.log(`🏫 College AI API: http://localhost:${PORT}/api/college/ask`);
+  console.log(`🔗 n8n Integration API: http://localhost:${PORT}/api/n8n`);
+  console.log(`🧪 n8n Test endpoint: http://localhost:${PORT}/api/n8n/test`);
   
   const GEMINI_KEY = process.env.GEMINI_API_KEY;
   
